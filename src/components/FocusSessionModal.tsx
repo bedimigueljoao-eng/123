@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, Loader2, Pause, Play, RotateCcw, Search, Sparkles, X } from 'lucide-react';
 import type { FeynmanEvaluation, SkillPlan, StudySession, YouTubeVideo } from '../types/study.ts';
-import { apiUrl } from '../utils/api.ts';
+import { apiUrl, postJsonSafe } from '../utils/api.ts';
 
 interface FocusSessionModalProps {
   plan: SkillPlan;
@@ -68,23 +68,18 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
     setIsEvaluating(true);
     setEvalError(null);
     try {
-      const response = await fetch(apiUrl('/api/tutor/evaluate-feynman'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJsonSafe<{ evaluation?: FeynmanEvaluation }>(
+        '/api/tutor/evaluate-feynman',
+        {
           skillName: plan.skillName,
           sessionTitle: session.title,
           objective: session.objective,
           feynmanChallenge: session.feynmanChallenge,
           notes,
-        }),
-      });
-      const data = (await response.json()) as {
-        evaluation?: FeynmanEvaluation;
-        error?: string;
-      };
-      if (!response.ok || !data.evaluation) {
-        throw new Error(data.error || 'Não foi possível avaliar sua síntese.');
+        }
+      );
+      if (!data.evaluation) {
+        throw new Error('Não foi possível avaliar sua síntese.');
       }
       onSaveEvaluation(session.id, data.evaluation);
     } catch (err) {

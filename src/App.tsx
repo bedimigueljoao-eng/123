@@ -21,7 +21,7 @@ import type {
   Weekday,
   YouTubeVideo,
 } from './types/study.ts';
-import { apiUrl } from './utils/api.ts';
+import { apiUrl, postJsonSafe } from './utils/api.ts';
 import { reschedulePlanSessions } from './utils/schedule.ts';
 
 const STORAGE_PLANS_KEY = 'polimata_plans_v1';
@@ -96,15 +96,9 @@ export default function App() {
     setIsGenerating(true);
     setGenerateError(null);
     try {
-      const response = await fetch(apiUrl('/api/plans/generate'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = (await response.json()) as { plan?: SkillPlan; error?: string };
-      if (!response.ok || !data.plan) {
-        throw new Error(data.error || 'Falha ao gerar o plano de estudo.');
+      const data = await postJsonSafe<{ plan?: SkillPlan }>('/api/plans/generate', payload);
+      if (!data.plan) {
+        throw new Error('Falha ao gerar o plano de estudo.');
       }
 
       const newPlan = data.plan;
@@ -125,26 +119,15 @@ export default function App() {
     const mod = activePlan.modules[moduleIndex];
     if (!mod) return;
 
-    const response = await fetch(apiUrl('/api/plans/deepen-module'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        skillName: activePlan.skillName,
-        moduleTitle: mod.title,
-        moduleIndex,
-        videoLanguage: activePlan.videoLanguage,
-      }),
-    });
-
-    const data = (await response.json()) as {
+    const data = await postJsonSafe<{
       deepDiveQuestions?: string[];
       videos?: YouTubeVideo[];
-      error?: string;
-    };
-
-    if (!response.ok) {
-      throw new Error(data.error || 'Não foi possível aprofundar este módulo.');
-    }
+    }>('/api/plans/deepen-module', {
+      skillName: activePlan.skillName,
+      moduleTitle: mod.title,
+      moduleIndex,
+      videoLanguage: activePlan.videoLanguage,
+    });
 
     updateActivePlan((plan) => ({
       ...plan,

@@ -157,9 +157,37 @@ export const TutorView: React.FC<TutorViewProps> = ({ plan, initialModuleIndex }
         }),
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      const hasCustomBase = Boolean((import.meta.env.VITE_API_BASE_URL || '').trim());
       if (!response.ok) {
-        const errData = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Falha ao conectar ao Tutor Socrático.');
+        const rawErr = await response.text();
+        const lowerErr = rawErr.trim().toLowerCase();
+        if (lowerErr.startsWith('<!doctype') || lowerErr.startsWith('<html')) {
+          throw new Error(
+            'Servidor de IA não encontrado nesta hospedagem. No APK Android ou site estático, configure VITE_API_BASE_URL com a URL do seu backend Node.'
+          );
+        }
+        let errMessage =
+          (response.status === 404 || response.status === 405) && !hasCustomBase
+            ? 'Servidor de IA não encontrado nesta hospedagem (404). No APK ou site estático, configure VITE_API_BASE_URL apontando para o backend Node.'
+            : `Falha ao conectar ao Tutor Socrático (${response.status}).`;
+        try {
+          const parsedErr = JSON.parse(rawErr) as { error?: string };
+          if (parsedErr.error) errMessage = parsedErr.error;
+        } catch {
+          // keep fallback message
+        }
+        throw new Error(errMessage);
+      }
+
+      if (!contentType.includes('text/event-stream')) {
+        const rawText = await response.text();
+        const lowerText = rawText.trim().toLowerCase();
+        if (lowerText.startsWith('<!doctype') || lowerText.startsWith('<html')) {
+          throw new Error(
+            'Servidor de IA não encontrado nesta hospedagem. Configure VITE_API_BASE_URL apontando para o backend Node.'
+          );
+        }
       }
 
       const reader = response.body?.getReader();
