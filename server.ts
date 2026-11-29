@@ -346,6 +346,7 @@ Requisitos estruturais:
                     objective: { type: Type.STRING },
                     activeRecallPrompt: { type: Type.STRING },
                     feynmanChallenge: { type: Type.STRING },
+                    mentalDrill: { type: Type.STRING },
                     videoIndices: {
                       type: Type.ARRAY,
                       items: { type: Type.INTEGER },
@@ -359,6 +360,7 @@ Requisitos estruturais:
                     'objective',
                     'activeRecallPrompt',
                     'feynmanChallenge',
+                    'mentalDrill',
                     'videoIndices',
                   ],
                 },
@@ -403,6 +405,7 @@ Requisitos estruturais:
           objective?: string;
           activeRecallPrompt?: string;
           feynmanChallenge?: string;
+          mentalDrill?: string;
           videoIndices?: number[];
         }>;
       };
@@ -514,6 +517,10 @@ Requisitos estruturais:
             feynmanChallenge: (
               src?.feynmanChallenge ||
               `Explique em 4 frases simples como funciona o conceito central desta sessão para alguém iniciante.`
+            ).trim(),
+            mentalDrill: (
+              src?.mentalDrill ||
+              `Observe hoje 1 situação real onde este conceito se aplica e anote a variável decisiva antes de agir.`
             ).trim(),
             recommendedVideoIds: Array.from(new Set(linkedVideoIds)).slice(0, 2),
             completed: false,
@@ -692,7 +699,9 @@ ${searchText.slice(0, 6000)}`,
       const moduleTitle =
         typeof body.moduleTitle === 'string' ? body.moduleTitle.trim().slice(0, 160) : '';
       const mode =
-        body.mode === 'defense' || body.mode === 'scenario' ? body.mode : 'socratic';
+        body.mode === 'defense' || body.mode === 'scenario' || body.mode === 'strategic'
+          ? body.mode
+          : 'socratic';
       const userMessage =
         typeof body.message === 'string' ? body.message.trim().slice(0, 3000) : '';
 
@@ -720,7 +729,9 @@ ${searchText.slice(0, 6000)}`,
           ? 'Modo BANCA DE DEFESA ORAL (estilo Oxford/MIT): Avalie a resposta do estudante com rigor cirúrgico. Aponte qualquer imprecisão conceitual, exija definições exatas ou contraexemplos e encerre sempre com uma única pergunta difícil de arguição.'
           : mode === 'scenario'
             ? 'Modo CENÁRIO REAL E DECISÃO ESTRATÉGICA: Apresente ou critique um problema complexo de mundo real usando esta habilidade. Analise os trade-offs da decisão do estudante, revele consequências de segunda e terceira ordem e proponha a próxima variável crítica.'
-            : 'Modo DIÁLOGO SOCRÁTICO: Nunca entregue uma aula passiva longa. Valide brevemente o que estiver correto no raciocínio do estudante, exponha pressupostos ocultos usando primeiros princípios e conduza-o com 1 ou 2 perguntas socráticas precisas para que ele deduza a resposta.';
+            : mode === 'strategic'
+              ? 'Modo ANÁLISE FRIA E PRESSÃO: Treine controle emocional absoluto, dedução lógica e leitura de incentivos ocultos. Exija que o estudante separe fato de emoção, identifique vieses ou manipulações na situação analisada, antecipe 3 jogadas à frente e tome a decisão de maior valor esperado sem impulsividade.'
+              : 'Modo DIÁLOGO SOCRÁTICO: Nunca entregue uma aula passiva longa. Valide brevemente o que estiver correto no raciocínio do estudante, exponha pressupostos ocultos usando primeiros princípios e conduza-o com 1 ou 2 perguntas socráticas precisas para que ele deduza a resposta.';
 
       const systemInstruction = `Você é um tutor particular polímata treinando um estudante para alcançar o nível dos 1% mais capazes em "${skillName}" (nível atual: ${level}${moduleTitle ? `, foco no módulo: "${moduleTitle}"` : ''}).
 ${modeInstruction}

@@ -24,6 +24,11 @@ const MODE_LABELS: { id: TutorMode; label: string; description: string }[] = [
     label: 'Cenário Real',
     description: 'Decisões estratégicas sob restrições reais e análise de segunda ordem.',
   },
+  {
+    id: 'strategic',
+    label: 'Análise Fria & Pressão',
+    description: 'Dedução lógica sem impulso emocional, leitura de incentivos e antecipação de jogadas.',
+  },
 ];
 
 function loadTutorHistory(planId: string): TutorMessage[] {
@@ -89,6 +94,13 @@ export const TutorView: React.FC<TutorViewProps> = ({ plan, initialModuleIndex }
         `Proponha um caso complexo do mundo real aplicando ${scope} para eu resolver.`,
         `Quais consequências de segunda ordem quase ninguém prevê ao aplicar ${scope}?`,
         `Teste minha tomada de decisão sob incerteza dentro de ${scope}.`,
+      ];
+    }
+    if (mode === 'strategic') {
+      return [
+        `Simule uma situação de alta pressão envolvendo ${scope} onde preciso manter calma absoluta e deduzir incentivos ocultos.`,
+        `Apresente um argumento aparentemente convincente sobre ${scope} contendo uma falha lógica oculta para eu desmontar.`,
+        `Como pensar 3 jogadas à frente usando ${scope} sem revelar minhas intenções cedo demais?`,
       ];
     }
     return [

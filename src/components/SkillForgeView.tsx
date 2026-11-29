@@ -19,11 +19,11 @@ interface SkillForgeViewProps {
 }
 
 const STARTER_SKILLS = [
-  'Teoria dos Jogos e Decisão Estratégica',
-  'Arquitetura de Sistemas Distribuídos',
-  'Cálculo Multivariável e Álgebra Linear',
-  'Filosofia Estoica e Clareza Mental',
-  'Economia Comportamental Aplicada',
+  'Inteligência Estratégica, Lógica Fria e Autocontrole',
+  'Teoria dos Jogos e Pensamento de Segunda Ordem',
+  'Lógica Formal, Dedução e Detecção de Vieses',
+  'Regulação Emocional sob Pressão e Estoicismo',
+  'Leitura Comportamental, Incentivos e Negociação',
 ];
 
 const LEVELS: SkillLevel[] = ['Iniciante', 'Intermediário', 'Avançado'];
@@ -149,7 +149,12 @@ export const SkillForgeView: React.FC<SkillForgeViewProps> = ({
                   <button
                     key={starter}
                     type="button"
-                    onClick={() => setSkillName(starter)}
+                    onClick={() => {
+                      setSkillName(starter);
+                      if (starter.startsWith('Inteligência Estratégica')) {
+                        setDepth('Maestria Profunda');
+                      }
+                    }}
                     className="text-left text-slate-700 hover:text-[#1D4ED8] underline decoration-slate-300 hover:decoration-[#1D4ED8] underline-offset-2 transition-colors cursor-pointer"
                   >
                     {starter}

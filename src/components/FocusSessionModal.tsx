@@ -274,7 +274,7 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
             </div>
           )}
 
-          {/* Active Recall & Feynman Challenge */}
+          {/* Active Recall, Feynman Challenge & Daily Protocol */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
             <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 space-y-1.5">
               <div className="text-xs font-semibold text-[#1D4ED8]">Recordação Ativa</div>
@@ -284,6 +284,14 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
               <div className="text-xs font-semibold text-[#1D4ED8]">Desafio de Feynman</div>
               <p className="text-sm text-[#0B1120] leading-relaxed">{session.feynmanChallenge}</p>
             </div>
+            {session.mentalDrill && (
+              <div className="md:col-span-2 p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 space-y-1.5">
+                <div className="text-xs font-semibold text-[#0B1120]">
+                  Protocolo Prático de 24h (Aplicação no Mundo Real)
+                </div>
+                <p className="text-sm text-slate-700 leading-relaxed">{session.mentalDrill}</p>
+              </div>
+            )}
           </div>
 
           {/* Personal Synthesis Notes & AI Feynman Evaluation */}

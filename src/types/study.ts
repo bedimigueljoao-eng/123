@@ -47,6 +47,7 @@ export interface StudySession {
   objective: string;
   activeRecallPrompt: string;
   feynmanChallenge: string;
+  mentalDrill?: string;
   recommendedVideoIds: string[];
   completed: boolean;
   completedAt?: string;
@@ -91,7 +92,7 @@ export interface SkillPlan {
   groundingSources: GroundingSource[];
 }
 
-export type TutorMode = 'socratic' | 'defense' | 'scenario';
+export type TutorMode = 'socratic' | 'defense' | 'scenario' | 'strategic';
 
 export interface TutorMessage {
   id: string;
