@@ -1,0 +1,652 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import type {
+  GeneratePlanRequest,
+  GroundingSource,
+  SkillLevel,
+  SkillPlan,
+  StudyDepth,
+  StudyModule,
+  StudySession,
+  VideoLanguage,
+  Weekday,
+  YouTubeVideo,
+} from './src/types/study.ts';
+import { ALL_WEEKDAYS } from './src/types/study.ts';
+import {
+  buildYouTubeSearchUrl,
+  computeFocusSplit,
+  extractYouTubeVideoId,
+  sanitizeExternalUrl,
+} from './src/utils/schedule.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const MODEL_NAME = 'gemini-4-hydrogen';
+
+const VALID_LEVELS: SkillLevel[] = ['Iniciante', 'Intermediário', 'Avançado'];
+const VALID_DEPTHS: StudyDepth[] = ['Fundamentos Sólidos', 'Domínio Prático', 'Maestria Profunda'];
+const VALID_LANGUAGES: VideoLanguage[] = ['Português e Inglês', 'Apenas Português', 'Apenas Inglês'];
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function normalizeGenerateRequest(body: unknown): GeneratePlanRequest {
+  if (!body || typeof body !== 'object') {
+    throw new Error('Dados da requisição inválidos.');
+  }
+  const raw = body as Record<string, unknown>;
+  const skillName = typeof raw.skillName === 'string' ? raw.skillName.trim().slice(0, 140) : '';
+  if (skillName.length < 2) {
+    throw new Error('Informe uma habilidade ou tema com pelo menos 2 caracteres.');
+  }
+
+  const level: SkillLevel = VALID_LEVELS.includes(raw.level as SkillLevel)
+    ? (raw.level as SkillLevel)
+    : 'Iniciante';
+  const depth: StudyDepth = VALID_DEPTHS.includes(raw.depth as StudyDepth)
+    ? (raw.depth as StudyDepth)
+    : 'Domínio Prático';
+  const videoLanguage: VideoLanguage = VALID_LANGUAGES.includes(raw.videoLanguage as VideoLanguage)
+    ? (raw.videoLanguage as VideoLanguage)
+    : 'Português e Inglês';
+
+  const rawMinutes = Number(raw.minutesPerDay);
+  const minutesPerDay = Number.isFinite(rawMinutes)
+    ? Math.min(360, Math.max(15, Math.round(rawMinutes)))
+    : 60;
+
+  const rawWeeks = Number(raw.weeksCount);
+  const weeksCount = Number.isFinite(rawWeeks)
+    ? Math.min(16, Math.max(1, Math.round(rawWeeks)))
+    : 4;
+
+  const rawDays = Array.isArray(raw.availableDays) ? raw.availableDays : [];
+  const filteredDays = ALL_WEEKDAYS.filter((d) => rawDays.includes(d));
+  const availableDays: Weekday[] =
+    filteredDays.length > 0 ? filteredDays : ['Seg', 'Qua', 'Sex'];
+
+  return {
+    skillName,
+    level,
+    depth,
+    minutesPerDay,
+    availableDays,
+    weeksCount,
+    videoLanguage,
+  };
+}
+
+function collectVerifiedYouTubeUrls(text: string, chunks: GroundingSource[]): Set<string> {
+  const verifiedIds = new Set<string>();
+  const urlRegex = /https?:\/\/[^\s)"'<>]+/g;
+
+  for (const chunk of chunks) {
+    const id = extractYouTubeVideoId(chunk.uri);
+    if (id) verifiedIds.add(id);
+  }
+
+  const matches = text.match(urlRegex) || [];
+  for (const match of matches) {
+    const cleaned = match.replace(/[.,;!?]+$/, '');
+    const id = extractYouTubeVideoId(cleaned);
+    if (id) verifiedIds.add(id);
+  }
+
+  return verifiedIds;
+}
+
+function handleGeminiError(err: unknown, res: express.Response) {
+  const message = err instanceof Error ? err.message : 'Erro desconhecido ao gerar plano.';
+  if (message === 'GEMINI_API_KEY_MISSING') {
+    return res.status(500).json({
+      error:
+        'A chave GEMINI_API_KEY não está configurada no servidor. Configure-a no painel Settings > Secrets.',
+    });
+  }
+  if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID') || message.includes('403')) {
+    return res.status(403).json({
+      error:
+        'Falha na autenticação com a API Gemini. Verifique sua chave no painel Settings > Secrets.',
+    });
+  }
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+    return res.status(429).json({
+      error:
+        'Limite de requisições atingido no momento. Aguarde alguns segundos e tente novamente.',
+    });
+  }
+  if (message.includes('Informe uma habilidade') || message.includes('Dados da requisição')) {
+    return res.status(400).json({ error: message });
+  }
+  console.error('Erro no servidor Polímata:', err);
+  return res.status(500).json({
+    error: 'Não foi possível concluir a geração do plano de estudo. Tente novamente em instantes.',
+  });
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.post('/api/plans/generate', async (req, res) => {
+    try {
+      const input = normalizeGenerateRequest(req.body);
+      const ai = getGeminiClient();
+
+      const languageInstruction =
+        input.videoLanguage === 'Apenas Português'
+          ? 'Priorize vídeos e aulas em Português (Brasil ou Portugal) de canais educacionais sérios e universitários.'
+          : input.videoLanguage === 'Apenas Inglês'
+            ? 'Priorize palestras universitárias, cursos completos e canais técnicos renomados em Inglês (MIT OCW, Stanford, 3Blue1Brown, etc. quando relevante).'
+            : 'Misture os melhores vídeos em Português e Inglês (canais universitários, especialistas reconhecidos e aulas completas).';
+
+      // Step 1: Google Search grounding to find real YouTube videos & educational references
+      const searchPrompt = `Pesquise no YouTube os melhores vídeos, aulas universitárias, documentários técnicos e tutoriais profundos para dominar a habilidade: "${input.skillName}" (nível ${input.level}, objetivo: ${input.depth}).
+${languageInstruction}
+Encontre entre 8 e 12 vídeos REAIS do YouTube com links diretos (youtube.com/watch?v=...), nome exato do vídeo, nome exato do canal, duração aproximada em minutos e por que cada vídeo constrói inteligência real sobre o tema.
+Responda em formato estruturado de lista com os links encontrados.`;
+
+      const searchResponse = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: searchPrompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const searchText = searchResponse.text ?? '';
+      const rawChunks = searchResponse.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const groundingSources: GroundingSource[] = [];
+      const seenUris = new Set<string>();
+
+      for (const chunk of rawChunks) {
+        const uri = chunk.web?.uri;
+        const title = chunk.web?.title;
+        if (uri && title) {
+          const safeUri = sanitizeExternalUrl(uri);
+          if (safeUri && !seenUris.has(safeUri)) {
+            seenUris.add(safeUri);
+            groundingSources.push({ title: title.slice(0, 140), uri: safeUri });
+          }
+        }
+      }
+
+      const verifiedVideoIds = collectVerifiedYouTubeUrls(searchText, groundingSources);
+
+      const totalSessionsTarget = input.weeksCount * input.availableDays.length;
+      const cappedSessionsTarget = Math.min(48, Math.max(input.availableDays.length, totalSessionsTarget));
+      const modulesTarget = Math.min(6, Math.max(3, Math.ceil(input.weeksCount / 2) + 2));
+
+      // Step 2: Synthesize rigorous curriculum, curated videos, and personalized day-by-day schedule
+      const synthesisPrompt = `Você é um arquiteto cognitivo e tutor polímata. Crie um plano de estudo rigoroso, prático e profundamente transformador em Português para dominar "${input.skillName}".
+
+Parâmetros do estudante:
+- Nível atual: ${input.level}
+- Profundidade desejada: ${input.depth}
+- Tempo disponível por dia: ${input.minutesPerDay} minutos
+- Dias da semana disponíveis: ${input.availableDays.join(', ')}
+- Horizonte: ${input.weeksCount} semanas (gere exatamente ${cappedSessionsTarget} sessões distribuídas cronologicamente nos dias disponíveis: ${input.availableDays.join(', ')})
+- Idioma dos vídeos: ${input.videoLanguage}
+
+Resultados reais encontrados na pesquisa Google/YouTube abaixo (USE apenas vídeos reais e URLs verificadas desta pesquisa; se um vídeo não tiver URL watch?v= explícita abaixo, deixe url vazia e forneça o título exato e nome do canal para busca):
+---
+${searchText.slice(0, 12000)}
+---
+Fontes adicionais verificadas:
+${groundingSources.map((s) => `- ${s.title}: ${s.uri}`).join('\n').slice(0, 3000)}
+
+Requisitos estruturais:
+1. "thesis": Uma tese intelectual forte (2-3 frases) explicando como o domínio de "${input.skillName}" transforma a capacidade analítica e prática do estudante.
+2. "cognitivePrinciples": 3 princípios cognitivos concretos e específicos para aprender esta habilidade mais rápido e com maior retenção (nada genérico).
+3. "modules": Exatamente ${modulesTarget} módulos progressivos (index 0 a ${modulesTarget - 1}), cada um com modelos mentais centrais, conceitos-chave e um marco prático verificável.
+4. "videos": Entre 6 e 10 vídeos reais recomendados do YouTube ligados aos módulos (moduleIndex 0 a ${modulesTarget - 1}). Inclua "url" apenas se for um link real youtube.com/watch?v=... ou youtu.be/... presente nos resultados acima. Caso contrário, deixe "url": "" e preencha "title" e "channel" com precisão.
+5. "sessions": Exatamente ${cappedSessionsTarget} sessões de estudo sequenciais distribuídas semana a semana (week: 1..${input.weeksCount}) estritamente nos dias [${input.availableDays.join(', ')}]. Cada sessão deve ter um objetivo concreto, uma pergunta de Recordação Ativa (activeRecallPrompt), um Desafio de Feynman (feynmanChallenge — explicar um conceito em linguagem simples) e os índices dos vídeos recomendados (videoIndices, referenciando o array "videos").`;
+
+      const structuredResponse = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: synthesisPrompt,
+        config: {
+          systemInstruction:
+            'Responda exclusivamente em Português claro, preciso e direto. Evite jargões vazios e foque em rigor intelectual, modelos mentais, prática deliberada e aplicação real.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              thesis: { type: Type.STRING },
+              cognitivePrinciples: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              modules: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    index: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    subtitle: { type: Type.STRING },
+                    estimatedHours: { type: Type.NUMBER },
+                    coreMentalModels: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    keyConcepts: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    practicalMilestone: { type: Type.STRING },
+                  },
+                  required: [
+                    'index',
+                    'title',
+                    'subtitle',
+                    'estimatedHours',
+                    'coreMentalModels',
+                    'keyConcepts',
+                    'practicalMilestone',
+                  ],
+                },
+              },
+              videos: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    channel: { type: Type.STRING },
+                    durationMinutes: { type: Type.INTEGER },
+                    url: { type: Type.STRING },
+                    moduleIndex: { type: Type.INTEGER },
+                    whyWatch: { type: Type.STRING },
+                    keyTakeaways: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: [
+                    'title',
+                    'channel',
+                    'durationMinutes',
+                    'url',
+                    'moduleIndex',
+                    'whyWatch',
+                    'keyTakeaways',
+                  ],
+                },
+              },
+              sessions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    week: { type: Type.INTEGER },
+                    weekday: { type: Type.STRING },
+                    moduleIndex: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    objective: { type: Type.STRING },
+                    activeRecallPrompt: { type: Type.STRING },
+                    feynmanChallenge: { type: Type.STRING },
+                    videoIndices: {
+                      type: Type.ARRAY,
+                      items: { type: Type.INTEGER },
+                    },
+                  },
+                  required: [
+                    'week',
+                    'weekday',
+                    'moduleIndex',
+                    'title',
+                    'objective',
+                    'activeRecallPrompt',
+                    'feynmanChallenge',
+                    'videoIndices',
+                  ],
+                },
+              },
+            },
+            required: ['thesis', 'cognitivePrinciples', 'modules', 'videos', 'sessions'],
+          },
+        },
+      });
+
+      const rawJson = (structuredResponse.text ?? '{}').trim();
+      const parsed = JSON.parse(rawJson) as {
+        thesis?: string;
+        cognitivePrinciples?: string[];
+        modules?: Array<Partial<StudyModule>>;
+        videos?: Array<{
+          title?: string;
+          channel?: string;
+          durationMinutes?: number;
+          url?: string;
+          moduleIndex?: number;
+          whyWatch?: string;
+          keyTakeaways?: string[];
+        }>;
+        sessions?: Array<{
+          week?: number;
+          weekday?: string;
+          moduleIndex?: number;
+          title?: string;
+          objective?: string;
+          activeRecallPrompt?: string;
+          feynmanChallenge?: string;
+          videoIndices?: number[];
+        }>;
+      };
+
+      const planId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      const modules: StudyModule[] = (parsed.modules ?? []).map((m, idx) => ({
+        index: idx,
+        title: (m.title || `Módulo ${idx + 1}`).trim(),
+        subtitle: (m.subtitle || '').trim(),
+        estimatedHours: Number.isFinite(m.estimatedHours) ? Math.max(1, Number(m.estimatedHours)) : 4,
+        coreMentalModels: Array.isArray(m.coreMentalModels) ? m.coreMentalModels.slice(0, 4) : [],
+        keyConcepts: Array.isArray(m.keyConcepts) ? m.keyConcepts.slice(0, 6) : [],
+        practicalMilestone: (m.practicalMilestone || '').trim(),
+      }));
+
+      const safeModules = modules.length > 0 ? modules : [
+        {
+          index: 0,
+          title: `Fundamentos de ${input.skillName}`,
+          subtitle: 'Base estrutural e modelos mentais essenciais',
+          estimatedHours: Math.max(2, Math.round((cappedSessionsTarget * input.minutesPerDay) / 60)),
+          coreMentalModels: ['Primeiros Princípios', 'Técnica de Feynman'],
+          keyConcepts: [input.skillName],
+          practicalMilestone: 'Explicar os fundamentos centrais sem consultar anotações.',
+        },
+      ];
+
+      const videos: YouTubeVideo[] = (parsed.videos ?? []).map((v, idx) => {
+        const title = (v.title || `Aula ${idx + 1}: ${input.skillName}`).trim();
+        const channel = (v.channel || 'YouTube').trim();
+        const searchUrl = buildYouTubeSearchUrl(`${title} ${channel}`);
+        const rawUrl = (v.url || '').trim();
+        const extractedId = rawUrl ? extractYouTubeVideoId(rawUrl) : null;
+        // Trust videoId only if it appeared in our Google Search grounding results
+        const verifiedId = extractedId && verifiedVideoIds.has(extractedId) ? extractedId : null;
+        const safeWatchUrl = verifiedId
+          ? `https://www.youtube.com/watch?v=${verifiedId}`
+          : searchUrl;
+
+        const modIdx =
+          typeof v.moduleIndex === 'number' && v.moduleIndex >= 0 && v.moduleIndex < safeModules.length
+            ? v.moduleIndex
+            : idx % safeModules.length;
+
+        return {
+          id: `${planId}_vid_${idx}`,
+          title,
+          channel,
+          durationMinutes: Number.isFinite(v.durationMinutes)
+            ? Math.min(240, Math.max(4, Math.round(Number(v.durationMinutes))))
+            : 20,
+          url: safeWatchUrl,
+          searchUrl,
+          videoId: verifiedId,
+          moduleIndex: modIdx,
+          whyWatch: (v.whyWatch || 'Aprofunda o entendimento prático deste módulo.').trim(),
+          keyTakeaways: Array.isArray(v.keyTakeaways) ? v.keyTakeaways.slice(0, 4) : [],
+          watched: false,
+        };
+      });
+
+      // Deterministic slot normalization so the schedule ALWAYS matches user's exact days & weeks
+      const rawSessions = parsed.sessions ?? [];
+      const sessions: StudySession[] = [];
+      let cursor = 0;
+
+      for (let week = 1; week <= input.weeksCount; week++) {
+        for (const weekday of input.availableDays) {
+          if (sessions.length >= cappedSessionsTarget) break;
+          const src = rawSessions[cursor] ?? rawSessions[rawSessions.length - 1];
+          const modIdx =
+            src &&
+            typeof src.moduleIndex === 'number' &&
+            src.moduleIndex >= 0 &&
+            src.moduleIndex < safeModules.length
+              ? src.moduleIndex
+              : Math.min(
+                  safeModules.length - 1,
+                  Math.floor((cursor / cappedSessionsTarget) * safeModules.length)
+                );
+
+          const linkedVideoIds = (src?.videoIndices ?? [])
+            .filter((vi) => typeof vi === 'number' && vi >= 0 && vi < videos.length)
+            .map((vi) => videos[vi].id);
+
+          if (linkedVideoIds.length === 0) {
+            const modVideos = videos.filter((v) => v.moduleIndex === modIdx);
+            if (modVideos.length > 0) {
+              linkedVideoIds.push(modVideos[0].id);
+            } else if (videos.length > 0) {
+              linkedVideoIds.push(videos[cursor % videos.length].id);
+            }
+          }
+
+          sessions.push({
+            id: `${planId}_ses_${sessions.length}`,
+            week,
+            weekday,
+            moduleIndex: modIdx,
+            title: (src?.title || `${safeModules[modIdx].title} — Sessão ${cursor + 1}`).trim(),
+            durationMinutes: input.minutesPerDay,
+            focusSplit: computeFocusSplit(input.minutesPerDay),
+            objective: (src?.objective || safeModules[modIdx].subtitle || 'Dominar conceitos centrais e praticar.').trim(),
+            activeRecallPrompt: (
+              src?.activeRecallPrompt ||
+              `Sem olhar suas notas, liste os 3 pilares principais de "${safeModules[modIdx].title}".`
+            ).trim(),
+            feynmanChallenge: (
+              src?.feynmanChallenge ||
+              `Explique em 4 frases simples como funciona o conceito central desta sessão para alguém iniciante.`
+            ).trim(),
+            recommendedVideoIds: Array.from(new Set(linkedVideoIds)).slice(0, 2),
+            completed: false,
+            notes: '',
+          });
+
+          cursor++;
+        }
+      }
+
+      const plan: SkillPlan = {
+        id: planId,
+        skillName: input.skillName,
+        createdAt: new Date().toISOString(),
+        level: input.level,
+        depth: input.depth,
+        minutesPerDay: input.minutesPerDay,
+        availableDays: input.availableDays,
+        weeksCount: input.weeksCount,
+        videoLanguage: input.videoLanguage,
+        thesis: (parsed.thesis || '').trim(),
+        cognitivePrinciples: Array.isArray(parsed.cognitivePrinciples)
+          ? parsed.cognitivePrinciples.slice(0, 3)
+          : [],
+        modules: safeModules,
+        videos,
+        sessions,
+        groundingSources: groundingSources.slice(0, 8),
+      };
+
+      return res.json({ plan });
+    } catch (err) {
+      return handleGeminiError(err, res);
+    }
+  });
+
+  app.post('/api/plans/deepen-module', async (req, res) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const skillName = typeof body.skillName === 'string' ? body.skillName.trim().slice(0, 140) : '';
+      const moduleTitle = typeof body.moduleTitle === 'string' ? body.moduleTitle.trim().slice(0, 140) : '';
+      const moduleIndex = Number.isInteger(body.moduleIndex) ? Number(body.moduleIndex) : 0;
+      const videoLanguage: VideoLanguage = VALID_LANGUAGES.includes(body.videoLanguage as VideoLanguage)
+        ? (body.videoLanguage as VideoLanguage)
+        : 'Português e Inglês';
+
+      if (!skillName || !moduleTitle) {
+        return res.status(400).json({ error: 'Dados do módulo inválidos.' });
+      }
+
+      const ai = getGeminiClient();
+
+      // Search grounded extra videos for this specific module
+      const searchResponse = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Encontre 3 vídeos ou palestras excelentes e reais no YouTube sobre "${moduleTitle}" dentro do contexto de "${skillName}" (${videoLanguage}). Inclua links youtube.com/watch?v=... quando disponíveis, título exato, canal e duração estimada.`,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const searchText = searchResponse.text ?? '';
+      const rawChunks = searchResponse.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const chunks: GroundingSource[] = rawChunks
+        .map((c) => ({
+          title: c.web?.title || '',
+          uri: c.web?.uri ? sanitizeExternalUrl(c.web.uri) || '' : '',
+        }))
+        .filter((c) => c.uri);
+
+      const verifiedIds = collectVerifiedYouTubeUrls(searchText, chunks);
+
+      const synthesisResponse = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Com base nos resultados de pesquisa abaixo sobre "${moduleTitle}" (${skillName}), gere:
+1. "deepDiveQuestions": 3 perguntas difíceis de pensamento crítico / aplicação prática para testar domínio real deste módulo.
+2. "videos": 2 vídeos recomendados do YouTube encontrados abaixo (deixe url "" se não houver watch?v= explícito).
+
+Resultados da pesquisa:
+${searchText.slice(0, 6000)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              deepDiveQuestions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              videos: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    channel: { type: Type.STRING },
+                    durationMinutes: { type: Type.INTEGER },
+                    url: { type: Type.STRING },
+                    whyWatch: { type: Type.STRING },
+                    keyTakeaways: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: ['title', 'channel', 'durationMinutes', 'url', 'whyWatch', 'keyTakeaways'],
+                },
+              },
+            },
+            required: ['deepDiveQuestions', 'videos'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((synthesisResponse.text ?? '{}').trim()) as {
+        deepDiveQuestions?: string[];
+        videos?: Array<{
+          title?: string;
+          channel?: string;
+          durationMinutes?: number;
+          url?: string;
+          whyWatch?: string;
+          keyTakeaways?: string[];
+        }>;
+      };
+
+      const stamp = Date.now();
+      const extraVideos: YouTubeVideo[] = (parsed.videos ?? []).map((v, idx) => {
+        const title = (v.title || `${moduleTitle} — Aula Complementar ${idx + 1}`).trim();
+        const channel = (v.channel || 'YouTube').trim();
+        const searchUrl = buildYouTubeSearchUrl(`${title} ${channel}`);
+        const extractedId = v.url ? extractYouTubeVideoId(v.url) : null;
+        const verifiedId = extractedId && verifiedIds.has(extractedId) ? extractedId : null;
+        return {
+          id: `deep_${stamp}_${idx}`,
+          title,
+          channel,
+          durationMinutes: Number.isFinite(v.durationMinutes)
+            ? Math.min(240, Math.max(5, Math.round(Number(v.durationMinutes))))
+            : 25,
+          url: verifiedId ? `https://www.youtube.com/watch?v=${verifiedId}` : searchUrl,
+          searchUrl,
+          videoId: verifiedId,
+          moduleIndex,
+          whyWatch: (v.whyWatch || 'Aprofundamento prático deste tópico.').trim(),
+          keyTakeaways: Array.isArray(v.keyTakeaways) ? v.keyTakeaways.slice(0, 3) : [],
+          watched: false,
+        };
+      });
+
+      return res.json({
+        deepDiveQuestions: Array.isArray(parsed.deepDiveQuestions)
+          ? parsed.deepDiveQuestions.slice(0, 3)
+          : [],
+        videos: extraVideos,
+      });
+    } catch (err) {
+      return handleGeminiError(err, res);
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Aplicação não compilada.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Polímata servidor ativo em http://localhost:${PORT}`);
+  });
+}
+
+startServer();

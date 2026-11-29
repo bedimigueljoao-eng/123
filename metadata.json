@@ -1,0 +1,6 @@
+{
+  "name": "Polímata",
+  "description": "Sistema pessoal de planos de estudo, curadoria de vídeos no YouTube e cronogramas adaptados ao seu tempo disponível.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
