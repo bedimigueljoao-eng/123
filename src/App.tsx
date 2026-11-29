@@ -10,14 +10,18 @@ import { LibraryView } from './components/LibraryView.tsx';
 import { ScheduleView } from './components/ScheduleView.tsx';
 import { SkillForgeView } from './components/SkillForgeView.tsx';
 import { TopBar, type AppView } from './components/TopBar.tsx';
+import { TutorView } from './components/TutorView.tsx';
 import { VideosView } from './components/VideosView.tsx';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner.tsx';
 import type {
+  FeynmanEvaluation,
   GeneratePlanRequest,
   SkillPlan,
   StudySession,
   Weekday,
   YouTubeVideo,
 } from './types/study.ts';
+import { apiUrl } from './utils/api.ts';
 import { reschedulePlanSessions } from './utils/schedule.ts';
 
 const STORAGE_PLANS_KEY = 'polimata_plans_v1';
@@ -51,6 +55,7 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [tutorModuleIndex, setTutorModuleIndex] = useState<number | null>(null);
 
   useEffect(() => {
     try {
@@ -91,7 +96,7 @@ export default function App() {
     setIsGenerating(true);
     setGenerateError(null);
     try {
-      const response = await fetch('/api/plans/generate', {
+      const response = await fetch(apiUrl('/api/plans/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -120,7 +125,7 @@ export default function App() {
     const mod = activePlan.modules[moduleIndex];
     if (!mod) return;
 
-    const response = await fetch('/api/plans/deepen-module', {
+    const response = await fetch(apiUrl('/api/plans/deepen-module'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -169,7 +174,13 @@ export default function App() {
     updateActivePlan((plan) => ({
       ...plan,
       sessions: plan.sessions.map((s) =>
-        s.id === sessionId ? { ...s, completed: !s.completed } : s
+        s.id === sessionId
+          ? {
+              ...s,
+              completed: !s.completed,
+              completedAt: !s.completed ? new Date().toISOString() : undefined,
+            }
+          : s
       ),
     }));
   };
@@ -177,7 +188,11 @@ export default function App() {
   const handleCompleteSession = (sessionId: string) => {
     updateActivePlan((plan) => ({
       ...plan,
-      sessions: plan.sessions.map((s) => (s.id === sessionId ? { ...s, completed: true } : s)),
+      sessions: plan.sessions.map((s) =>
+        s.id === sessionId
+          ? { ...s, completed: true, completedAt: s.completedAt || new Date().toISOString() }
+          : s
+      ),
     }));
   };
 
@@ -185,6 +200,15 @@ export default function App() {
     updateActivePlan((plan) => ({
       ...plan,
       sessions: plan.sessions.map((s) => (s.id === sessionId ? { ...s, notes } : s)),
+    }));
+  };
+
+  const handleSaveEvaluation = (sessionId: string, evaluation: FeynmanEvaluation) => {
+    updateActivePlan((plan) => ({
+      ...plan,
+      sessions: plan.sessions.map((s) =>
+        s.id === sessionId ? { ...s, feynmanEvaluation: evaluation } : s
+      ),
     }));
   };
 
@@ -212,6 +236,8 @@ export default function App() {
         onNavigate={(view) => setActiveView(view)}
       />
 
+      <PWAInstallButton />
+
       <main className="flex-1">
         {activeView === 'forge' && (
           <SkillForgeView
@@ -231,6 +257,10 @@ export default function App() {
             plan={activePlan}
             onGoToSchedule={() => setActiveView('schedule')}
             onGoToVideos={() => setActiveView('videos')}
+            onOpenTutor={(moduleIdx) => {
+              setTutorModuleIndex(typeof moduleIdx === 'number' ? moduleIdx : null);
+              setActiveView('tutor');
+            }}
             onDeepenModule={handleDeepenModule}
           />
         )}
@@ -249,12 +279,21 @@ export default function App() {
           />
         )}
 
+        {activeView === 'tutor' && activePlan && (
+          <TutorView
+            key={activePlan.id}
+            plan={activePlan}
+            initialModuleIndex={tutorModuleIndex}
+          />
+        )}
+
         {activeView === 'library' && (
           <LibraryView
             plans={plans}
             activePlanId={activePlanId}
             onSelectPlan={(id) => {
               setActivePlanId(id);
+              setTutorModuleIndex(null);
               setActiveView('curriculum');
             }}
             onDeletePlan={handleDeletePlan}
@@ -269,10 +308,13 @@ export default function App() {
           session={activeSession}
           onClose={() => setActiveSessionId(null)}
           onUpdateNotes={handleUpdateSessionNotes}
+          onSaveEvaluation={handleSaveEvaluation}
           onCompleteSession={handleCompleteSession}
           onToggleVideoWatched={handleToggleVideoWatched}
         />
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

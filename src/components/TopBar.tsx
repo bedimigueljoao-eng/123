@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type AppView = 'forge' | 'curriculum' | 'videos' | 'schedule' | 'library';
+export type AppView = 'forge' | 'curriculum' | 'videos' | 'schedule' | 'tutor' | 'library';
 
 interface TopBarProps {
   activeView: AppView;
@@ -13,6 +13,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeView, hasActivePlan, onNav
     { id: 'curriculum', label: 'Plano de Estudo', requiresPlan: true },
     { id: 'videos', label: 'Vídeos Curados', requiresPlan: true },
     { id: 'schedule', label: 'Cronograma', requiresPlan: true },
+    { id: 'tutor', label: 'Tutor Socrático', requiresPlan: true },
     { id: 'library', label: 'Minhas Habilidades' },
   ];
 

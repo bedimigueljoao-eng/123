@@ -147,6 +147,33 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  const allowedOrigins = new Set<string>([
+    'capacitor://localhost',
+    'http://localhost',
+    'https://localhost',
+    'http://localhost:3000',
+  ]);
+  if (process.env.APP_URL) {
+    const safeAppUrl = sanitizeExternalUrl(process.env.APP_URL);
+    if (safeAppUrl) {
+      allowedOrigins.add(new URL(safeAppUrl).origin);
+    }
+  }
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    return next();
+  });
+
   app.post('/api/plans/generate', async (req, res) => {
     try {
       const input = normalizeGenerateRequest(req.body);
@@ -218,16 +245,19 @@ ${groundingSources.map((s) => `- ${s.title}: ${s.uri}`).join('\n').slice(0, 3000
 Requisitos estruturais:
 1. "thesis": Uma tese intelectual forte (2-3 frases) explicando como o domínio de "${input.skillName}" transforma a capacidade analítica e prática do estudante.
 2. "cognitivePrinciples": 3 princípios cognitivos concretos e específicos para aprender esta habilidade mais rápido e com maior retenção (nada genérico).
-3. "modules": Exatamente ${modulesTarget} módulos progressivos (index 0 a ${modulesTarget - 1}), cada um com modelos mentais centrais, conceitos-chave e um marco prático verificável.
-4. "videos": Entre 6 e 10 vídeos reais recomendados do YouTube ligados aos módulos (moduleIndex 0 a ${modulesTarget - 1}). Inclua "url" apenas se for um link real youtube.com/watch?v=... ou youtu.be/... presente nos resultados acima. Caso contrário, deixe "url": "" e preencha "title" e "channel" com precisão.
-5. "sessions": Exatamente ${cappedSessionsTarget} sessões de estudo sequenciais distribuídas semana a semana (week: 1..${input.weeksCount}) estritamente nos dias [${input.availableDays.join(', ')}]. Cada sessão deve ter um objetivo concreto, uma pergunta de Recordação Ativa (activeRecallPrompt), um Desafio de Feynman (feynmanChallenge — explicar um conceito em linguagem simples) e os índices dos vídeos recomendados (videoIndices, referenciando o array "videos").`;
+3. "firstPrinciples": 3 axiomas ou primeiros princípios irredutíveis da área que permitem deduzir todo o restante sem memorização cega.
+4. "commonTraps": 3 erros ou ilusões de competência que eliminam 99% dos estudantes comuns nessa área.
+5. "capstoneProject": Um projeto-mestre ou desafio prático final de alto nível que comprove domínio real ao concluir o cronograma.
+6. "modules": Exatamente ${modulesTarget} módulos progressivos (index 0 a ${modulesTarget - 1}), cada um com modelos mentais centrais, conceitos-chave e um marco prático verificável.
+7. "videos": Entre 6 e 10 vídeos reais recomendados do YouTube ligados aos módulos (moduleIndex 0 a ${modulesTarget - 1}). Inclua "url" apenas se for um link real youtube.com/watch?v=... ou youtu.be/... presente nos resultados acima. Caso contrário, deixe "url": "" e preencha "title" e "channel" com precisão.
+8. "sessions": Exatamente ${cappedSessionsTarget} sessões de estudo sequenciais distribuídas semana a semana (week: 1..${input.weeksCount}) estritamente nos dias [${input.availableDays.join(', ')}]. Cada sessão deve ter um objetivo concreto, uma pergunta de Recordação Ativa (activeRecallPrompt), um Desafio de Feynman (feynmanChallenge — explicar um conceito em linguagem simples) e os índices dos vídeos recomendados (videoIndices, referenciando o array "videos").`;
 
       const structuredResponse = await ai.models.generateContent({
         model: MODEL_NAME,
         contents: synthesisPrompt,
         config: {
           systemInstruction:
-            'Responda exclusivamente em Português claro, preciso e direto. Evite jargões vazios e foque em rigor intelectual, modelos mentais, prática deliberada e aplicação real.',
+            'Responda exclusivamente em Português claro, preciso e direto. Evite jargões vazios e foque em rigor intelectual de nível universitário de elite, primeiros princípios, prática deliberada e aplicação real.',
           thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           responseMimeType: 'application/json',
           responseSchema: {
@@ -238,6 +268,15 @@ Requisitos estruturais:
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
               },
+              firstPrinciples: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              commonTraps: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              capstoneProject: { type: Type.STRING },
               modules: {
                 type: Type.ARRAY,
                 items: {
@@ -325,7 +364,16 @@ Requisitos estruturais:
                 },
               },
             },
-            required: ['thesis', 'cognitivePrinciples', 'modules', 'videos', 'sessions'],
+            required: [
+              'thesis',
+              'cognitivePrinciples',
+              'firstPrinciples',
+              'commonTraps',
+              'capstoneProject',
+              'modules',
+              'videos',
+              'sessions',
+            ],
           },
         },
       });
@@ -334,6 +382,9 @@ Requisitos estruturais:
       const parsed = JSON.parse(rawJson) as {
         thesis?: string;
         cognitivePrinciples?: string[];
+        firstPrinciples?: string[];
+        commonTraps?: string[];
+        capstoneProject?: string;
         modules?: Array<Partial<StudyModule>>;
         videos?: Array<{
           title?: string;
@@ -487,6 +538,13 @@ Requisitos estruturais:
         cognitivePrinciples: Array.isArray(parsed.cognitivePrinciples)
           ? parsed.cognitivePrinciples.slice(0, 3)
           : [],
+        firstPrinciples: Array.isArray(parsed.firstPrinciples)
+          ? parsed.firstPrinciples.slice(0, 4)
+          : [],
+        commonTraps: Array.isArray(parsed.commonTraps)
+          ? parsed.commonTraps.slice(0, 3)
+          : [],
+        capstoneProject: (parsed.capstoneProject || '').trim(),
         modules: safeModules,
         videos,
         sessions,
@@ -618,6 +676,166 @@ ${searchText.slice(0, 6000)}`,
           ? parsed.deepDiveQuestions.slice(0, 3)
           : [],
         videos: extraVideos,
+      });
+    } catch (err) {
+      return handleGeminiError(err, res);
+    }
+  });
+
+  app.post('/api/tutor/chat', async (req, res) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const skillName = typeof body.skillName === 'string' ? body.skillName.trim().slice(0, 140) : '';
+      const level = VALID_LEVELS.includes(body.level as SkillLevel)
+        ? (body.level as SkillLevel)
+        : 'Iniciante';
+      const moduleTitle =
+        typeof body.moduleTitle === 'string' ? body.moduleTitle.trim().slice(0, 160) : '';
+      const mode =
+        body.mode === 'defense' || body.mode === 'scenario' ? body.mode : 'socratic';
+      const userMessage =
+        typeof body.message === 'string' ? body.message.trim().slice(0, 3000) : '';
+
+      if (!skillName || !userMessage) {
+        return res.status(400).json({ error: 'Informe uma mensagem válida para o tutor.' });
+      }
+
+      const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
+      const historyContents = rawHistory
+        .filter(
+          (item): item is { role: 'user' | 'model'; text: string } =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            (item.role === 'user' || item.role === 'model') &&
+            typeof item.text === 'string' &&
+            item.text.trim().length > 0
+        )
+        .map((item) => ({
+          role: item.role,
+          parts: [{ text: item.text.slice(0, 3000) }],
+        }));
+
+      const modeInstruction =
+        mode === 'defense'
+          ? 'Modo BANCA DE DEFESA ORAL (estilo Oxford/MIT): Avalie a resposta do estudante com rigor cirúrgico. Aponte qualquer imprecisão conceitual, exija definições exatas ou contraexemplos e encerre sempre com uma única pergunta difícil de arguição.'
+          : mode === 'scenario'
+            ? 'Modo CENÁRIO REAL E DECISÃO ESTRATÉGICA: Apresente ou critique um problema complexo de mundo real usando esta habilidade. Analise os trade-offs da decisão do estudante, revele consequências de segunda e terceira ordem e proponha a próxima variável crítica.'
+            : 'Modo DIÁLOGO SOCRÁTICO: Nunca entregue uma aula passiva longa. Valide brevemente o que estiver correto no raciocínio do estudante, exponha pressupostos ocultos usando primeiros princípios e conduza-o com 1 ou 2 perguntas socráticas precisas para que ele deduza a resposta.';
+
+      const systemInstruction = `Você é um tutor particular polímata treinando um estudante para alcançar o nível dos 1% mais capazes em "${skillName}" (nível atual: ${level}${moduleTitle ? `, foco no módulo: "${moduleTitle}"` : ''}).
+${modeInstruction}
+Regras:
+- Responda exclusivamente em Português claro, denso em valor intelectual e sem bajulação.
+- Use exemplos concretos, modelos mentais e raciocínio de primeiros princípios.
+- Mantenha respostas objetivas e estruturadas (máximo ~220 palavras por turno, para manter o ritmo de treino ativo).`;
+
+      const ai = getGeminiClient();
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+
+      const stream = await ai.models.generateContentStream({
+        model: MODEL_NAME,
+        contents: [
+          ...historyContents,
+          { role: 'user', parts: [{ text: userMessage }] },
+        ],
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+        }
+      }
+      res.write('data: [DONE]\n\n');
+      return res.end();
+    } catch (err) {
+      if (!res.headersSent) {
+        return handleGeminiError(err, res);
+      }
+      res.write(`data: ${JSON.stringify({ error: 'Falha durante a resposta do tutor.' })}\n\n`);
+      return res.end();
+    }
+  });
+
+  app.post('/api/tutor/evaluate-feynman', async (req, res) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const skillName = typeof body.skillName === 'string' ? body.skillName.trim().slice(0, 140) : '';
+      const sessionTitle =
+        typeof body.sessionTitle === 'string' ? body.sessionTitle.trim().slice(0, 160) : '';
+      const objective = typeof body.objective === 'string' ? body.objective.trim().slice(0, 500) : '';
+      const feynmanChallenge =
+        typeof body.feynmanChallenge === 'string'
+          ? body.feynmanChallenge.trim().slice(0, 500)
+          : '';
+      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 4000) : '';
+
+      if (!skillName || notes.length < 15) {
+        return res.status(400).json({
+          error: 'Escreva pelo menos uma explicação curta (15+ caracteres) antes de submeter à avaliação.',
+        });
+      }
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Você é um examinador sênior de elite avaliando a síntese Feynman de um estudante em "${skillName}".
+Sessão: ${sessionTitle}
+Objetivo da sessão: ${objective}
+Desafio proposto: ${feynmanChallenge}
+
+Explicação escrita pelo estudante:
+"""
+${notes}
+"""
+
+Avalie com honestidade intelectual e rigor:
+- "strengths": o que demonstra compreensão real e clareza causal.
+- "blindSpot": a principal lacuna lógica, simplificação perigosa ou conceito que faltou explicar.
+- "followUpQuestion": uma pergunta cirúrgica para o estudante testar se realmente domina o mecanismo.
+- "masteryStatus": retorne exatamente "Sólido" se a explicação cobrir o mecanismo central com precisão, ou "Precisa Refinar" se estiver superficial ou imprecisa.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              strengths: { type: Type.STRING },
+              blindSpot: { type: Type.STRING },
+              followUpQuestion: { type: Type.STRING },
+              masteryStatus: { type: Type.STRING },
+            },
+            required: ['strengths', 'blindSpot', 'followUpQuestion', 'masteryStatus'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        strengths?: string;
+        blindSpot?: string;
+        followUpQuestion?: string;
+        masteryStatus?: string;
+      };
+
+      const masteryStatus =
+        parsed.masteryStatus === 'Sólido' ? 'Sólido' : 'Precisa Refinar';
+
+      return res.json({
+        evaluation: {
+          strengths: (parsed.strengths || 'Boa estrutura inicial de síntese.').trim(),
+          blindSpot: (parsed.blindSpot || 'Aprofunde os mecanismos causais e exceções.').trim(),
+          followUpQuestion: (
+            parsed.followUpQuestion || 'Como esse conceito falharia em um caso extremo?'
+          ).trim(),
+          masteryStatus,
+          evaluatedAt: new Date().toISOString(),
+        },
       });
     } catch (err) {
       return handleGeminiError(err, res);

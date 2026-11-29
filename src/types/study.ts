@@ -28,6 +28,14 @@ export interface FocusSplit {
   recallMinutes: number;
 }
 
+export interface FeynmanEvaluation {
+  strengths: string;
+  blindSpot: string;
+  followUpQuestion: string;
+  masteryStatus: 'Sólido' | 'Precisa Refinar';
+  evaluatedAt: string;
+}
+
 export interface StudySession {
   id: string;
   week: number;
@@ -41,7 +49,9 @@ export interface StudySession {
   feynmanChallenge: string;
   recommendedVideoIds: string[];
   completed: boolean;
+  completedAt?: string;
   notes: string;
+  feynmanEvaluation?: FeynmanEvaluation;
 }
 
 export interface StudyModule {
@@ -72,10 +82,23 @@ export interface SkillPlan {
   videoLanguage: VideoLanguage;
   thesis: string;
   cognitivePrinciples: string[];
+  firstPrinciples?: string[];
+  commonTraps?: string[];
+  capstoneProject?: string;
   modules: StudyModule[];
   videos: YouTubeVideo[];
   sessions: StudySession[];
   groundingSources: GroundingSource[];
+}
+
+export type TutorMode = 'socratic' | 'defense' | 'scenario';
+
+export interface TutorMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  mode: TutorMode;
+  moduleTitle?: string;
 }
 
 export interface GeneratePlanRequest {

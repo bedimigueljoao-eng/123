@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, ExternalLink, Pause, Play, RotateCcw, Search, X } from 'lucide-react';
-import type { SkillPlan, StudySession, YouTubeVideo } from '../types/study.ts';
+import { CheckCircle2, ExternalLink, Loader2, Pause, Play, RotateCcw, Search, Sparkles, X } from 'lucide-react';
+import type { FeynmanEvaluation, SkillPlan, StudySession, YouTubeVideo } from '../types/study.ts';
+import { apiUrl } from '../utils/api.ts';
 
 interface FocusSessionModalProps {
   plan: SkillPlan;
   session: StudySession;
   onClose: () => void;
   onUpdateNotes: (sessionId: string, notes: string) => void;
+  onSaveEvaluation: (sessionId: string, evaluation: FeynmanEvaluation) => void;
   onCompleteSession: (sessionId: string) => void;
   onToggleVideoWatched: (videoId: string) => void;
 }
@@ -16,6 +18,7 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
   session,
   onClose,
   onUpdateNotes,
+  onSaveEvaluation,
   onCompleteSession,
   onToggleVideoWatched,
 }) => {
@@ -23,6 +26,8 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [notes, setNotes] = useState(session.notes);
   const [embeddedVideoId, setEmbeddedVideoId] = useState<string | null>(null);
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
 
   useEffect(() => {
     setSecondsLeft(session.durationMinutes * 60);
@@ -56,6 +61,37 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
   const handleNotesChange = (value: string) => {
     setNotes(value);
     onUpdateNotes(session.id, value);
+  };
+
+  const handleEvaluateSynthesis = async () => {
+    if (isEvaluating) return;
+    setIsEvaluating(true);
+    setEvalError(null);
+    try {
+      const response = await fetch(apiUrl('/api/tutor/evaluate-feynman'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          skillName: plan.skillName,
+          sessionTitle: session.title,
+          objective: session.objective,
+          feynmanChallenge: session.feynmanChallenge,
+          notes,
+        }),
+      });
+      const data = (await response.json()) as {
+        evaluation?: FeynmanEvaluation;
+        error?: string;
+      };
+      if (!response.ok || !data.evaluation) {
+        throw new Error(data.error || 'Não foi possível avaliar sua síntese.');
+      }
+      onSaveEvaluation(session.id, data.evaluation);
+    } catch (err) {
+      setEvalError(err instanceof Error ? err.message : 'Erro ao avaliar síntese.');
+    } finally {
+      setIsEvaluating(false);
+    }
   };
 
   return (
@@ -250,19 +286,77 @@ export const FocusSessionModal: React.FC<FocusSessionModalProps> = ({
             </div>
           </div>
 
-          {/* Personal Synthesis Notes */}
-          <div className="space-y-2">
-            <label htmlFor="feynman-notes" className="block text-xs font-semibold text-slate-700">
-              Suas notas e síntese com suas próprias palavras (salvas automaticamente)
-            </label>
+          {/* Personal Synthesis Notes & AI Feynman Evaluation */}
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label htmlFor="feynman-notes" className="block text-xs font-semibold text-slate-700">
+                Suas notas e síntese com suas próprias palavras (salvas automaticamente)
+              </label>
+              <button
+                type="button"
+                disabled={isEvaluating || notes.trim().length < 15}
+                onClick={handleEvaluateSynthesis}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-[#0B1120] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isEvaluating ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Avaliando Síntese...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                    <span>Avaliar Síntese com Tutor</span>
+                  </>
+                )}
+              </button>
+            </div>
             <textarea
               id="feynman-notes"
               rows={4}
               value={notes}
               onChange={(e) => handleNotesChange(e.target.value)}
-              placeholder="Explique aqui o que acabou de aprender de forma clara e simples..."
+              placeholder="Explique aqui o que acabou de aprender de forma clara e simples (mín. 15 caracteres para avaliação do tutor)..."
               className="w-full px-4 py-3 text-sm rounded-lg border border-slate-300 bg-white text-[#0B1120] placeholder:text-slate-400 focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
             />
+            {evalError && <p className="text-xs text-red-700">{evalError}</p>}
+
+            {session.feynmanEvaluation && (
+              <div className="p-4 rounded-xl border border-slate-200 bg-[#F7F8FA] space-y-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#0B1120]">
+                    Parecer da Banca Avaliadora
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      session.feynmanEvaluation.masteryStatus === 'Sólido'
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {session.feynmanEvaluation.masteryStatus}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs leading-relaxed">
+                  <div>
+                    <div className="font-semibold text-slate-500 mb-1">O que está sólido</div>
+                    <p className="text-slate-800">{session.feynmanEvaluation.strengths}</p>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-500 mb-1">Lacuna a corrigir</div>
+                    <p className="text-slate-800">{session.feynmanEvaluation.blindSpot}</p>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#1D4ED8] mb-1">
+                      Pergunta de aprofundamento
+                    </div>
+                    <p className="text-[#0B1120] font-medium">
+                      {session.feynmanEvaluation.followUpQuestion}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Footer Action */}
