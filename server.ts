@@ -261,14 +261,6 @@ async function startServer() {
       allowedOrigins.add(new URL(safeAppUrl).origin);
     }
   }
-  if (process.env.CORS_ORIGIN) {
-    for (const rawOrigin of process.env.CORS_ORIGIN.split(',')) {
-      const safeOrigin = sanitizeExternalUrl(rawOrigin);
-      if (safeOrigin) {
-        allowedOrigins.add(new URL(safeOrigin).origin);
-      }
-    }
-  }
 
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
